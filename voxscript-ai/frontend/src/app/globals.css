@@ -1,0 +1,125 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Design tokens ──────────────────────────────────────────────────── */
+:root {
+  --bg:         #f8fafc;
+  --fg:         #0f172a;
+  --card-bg:    #ffffff;
+  --card-border:#e2e8f0;
+  --muted:      rgba(15, 23, 42, 0.60);
+  --input-bg:   #ffffff;
+  --input-border:#e2e8f0;
+  --input-fg:   #0f172a;
+}
+
+.dark {
+  --bg:         #020617;
+  --fg:         #f8fafc;
+  --card-bg:    #0f172a;
+  --card-border:#1e293b;
+  --muted:      rgba(248, 250, 252, 0.55);
+  --input-bg:   #0f172a;
+  --input-border:#1e293b;
+  --input-fg:   #f1f5f9;
+}
+
+@layer base {
+  html { scroll-behavior: smooth; }
+
+  body {
+    background: var(--bg);
+    color: var(--fg);
+  }
+
+  ::selection { background: theme("colors.brand.200"); }
+}
+
+/* ── Shared component classes ───────────────────────────────────────── */
+
+/*  btn-primary  */
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg
+           bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white
+           shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary:hover:not(:disabled) { @apply bg-brand-700; }
+  .btn-primary:focus-visible {
+    @apply outline-none ring-2 ring-brand-500 ring-offset-2;
+  }
+
+  /*  btn-secondary  */
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border
+           px-4 py-2.5 text-sm font-semibold shadow-sm transition
+           disabled:cursor-not-allowed disabled:opacity-50;
+    border-color: var(--card-border);
+    background: var(--card-bg);
+    color: var(--fg);
+  }
+  .btn-secondary:hover:not(:disabled) { opacity: 0.85; }
+  .btn-secondary:focus-visible {
+    @apply outline-none ring-2 ring-brand-500 ring-offset-2;
+  }
+
+  /*  btn-danger  */
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg
+           bg-red-600 px-4 py-2.5 text-sm font-semibold text-white
+           shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-danger:hover:not(:disabled) { @apply bg-red-700; }
+  .btn-danger:focus-visible {
+    @apply outline-none ring-2 ring-red-500 ring-offset-2;
+  }
+
+  /*  input-field  */
+  .input-field {
+    @apply w-full rounded-lg border px-3.5 py-2.5 text-sm shadow-sm transition;
+    @apply focus:outline-none;
+    border-color: var(--input-border);
+    background: var(--input-bg);
+    color: var(--input-fg);
+  }
+  .input-field::placeholder { color: var(--muted); }
+  .input-field:focus {
+    @apply ring-2 ring-brand-500/20;
+    border-color: theme("colors.brand.500");
+  }
+
+  /*  label-text  */
+  .label-text {
+    @apply mb-1.5 block text-sm font-medium;
+    color: var(--fg);
+  }
+
+  /*  error-text  */
+  .error-text { @apply mt-1.5 text-sm text-red-600; }
+  .dark .error-text { @apply text-red-400; }
+
+  /*  card  */
+  .card {
+    @apply rounded-xl border p-6 shadow-sm;
+    border-color: var(--card-border);
+    background: var(--card-bg);
+  }
+
+  /*  link-brand  */
+  .link-brand {
+    @apply font-medium text-brand-600 transition;
+  }
+  .link-brand:hover { @apply text-brand-700; }
+  .dark .link-brand { @apply text-brand-400; }
+  .dark .link-brand:hover { @apply text-brand-300; }
+
+  /*  surface-base  */
+  .surface-base { background: var(--bg); }
+
+  /*  text-heading  */
+  .text-heading { color: var(--fg); }
+
+  /*  text-muted  */
+  .text-muted { color: var(--muted); }
+}
