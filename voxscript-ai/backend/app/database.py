@@ -7,6 +7,11 @@ Lifecycle:
   - get_database() returns the active AsyncIOMotorDatabase instance
 
 Index creation is idempotent — safe to call on every startup.
+
+Retry behavior:
+  - connect_db() retries on transient connection failures (max 3 attempts)
+  - _create_indexes() retries on transient failures (idempotent operation)
+  - Exponential backoff: 1s → 2s → 4s
 """
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING, IndexModel
 
 from app.core.config import get_settings
+from app.core.retry import retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +30,26 @@ _client: Optional[AsyncIOMotorClient] = None
 _database: Optional[AsyncIOMotorDatabase] = None
 
 
+@retry_async(max_attempts=3, initial_delay=1.0)
 async def connect_db() -> None:
-    """Open the Motor client and create collection indexes."""
+    """
+    Open the Motor client and create collection indexes.
+    
+    Retries on transient connection failures with exponential backoff.
+    Max 3 attempts with delays of 1s, 2s between retries.
+    
+    Safety: Closes any partially initialized client before retry to prevent
+    connection leaks.
+    """
     global _client, _database
     settings = get_settings()
+
+    # Close any existing client before attempting connection
+    # (important for retry safety - prevents connection leaks)
+    if _client is not None:
+        _client.close()
+        _client = None
+        _database = None
 
     logger.info("Connecting to MongoDB …")
     _client = AsyncIOMotorClient(
@@ -67,8 +89,14 @@ def get_database() -> AsyncIOMotorDatabase:
     return _database
 
 
+@retry_async(max_attempts=3, initial_delay=1.0)
 async def _create_indexes() -> None:
-    """Create all required indexes.  All IndexModel calls are idempotent."""
+    """
+    Create all required indexes. All IndexModel calls are idempotent.
+    
+    Retries on transient connection failures (safe because index creation
+    is idempotent - MongoDB handles duplicate index creation gracefully).
+    """
     db = get_database()
 
     # ── users ─────────────────────────────────────────────

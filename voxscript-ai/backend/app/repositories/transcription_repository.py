@@ -1,5 +1,12 @@
 """
 MongoDB implementation of TranscriptionRepositoryInterface.
+
+Retry behavior:
+  - Read operations (get_by_id, list_by_user, get_stats_for_user) retry on transient failures
+  - Write operations (create, update, delete) do NOT retry due to:
+    * create: Risk of duplicate transcriptions
+    * update: Ambiguous outcome after timeout (may have succeeded)
+    * delete: Ambiguous outcome after timeout (may have succeeded)
 """
 from __future__ import annotations
 
@@ -12,6 +19,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING
 
+from app.core.retry import retry_async
 from app.models.transcription import Transcription
 from app.repositories.interfaces import TranscriptionRepositoryInterface
 
@@ -45,6 +53,13 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         language: str,
         duration_seconds: float,
     ) -> Transcription:
+        """
+        Create a new transcription.
+        
+        NOT RETRIED: Creating a transcription is non-idempotent. If a network
+        timeout occurs after the insert succeeds but before the response arrives,
+        retrying would create duplicate transcriptions.
+        """
         now = datetime.now(timezone.utc)
         doc = {
             "user_id": ObjectId(user_id),
@@ -61,7 +76,13 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         doc["_id"] = result.inserted_id
         return _doc_to_transcription(doc)
 
+    @retry_async(max_attempts=3, initial_delay=1.0)
     async def get_by_id(self, transcription_id: str) -> Optional[Transcription]:
+        """
+        Fetch transcription by ID.
+        
+        RETRIED: Read operation is safe to retry on transient failures.
+        """
         try:
             oid = ObjectId(transcription_id)
         except Exception:
@@ -69,6 +90,7 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         doc = await self._col.find_one({"_id": oid})
         return _doc_to_transcription(doc) if doc else None
 
+    @retry_async(max_attempts=3, initial_delay=1.0)
     async def list_by_user(
         self,
         user_id: str,
@@ -79,6 +101,11 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         date_from: Optional[datetime],
         date_to: Optional[datetime],
     ) -> Tuple[List[Transcription], int]:
+        """
+        List transcriptions for a user with filtering.
+        
+        RETRIED: Read operation is safe to retry on transient failures.
+        """
         query: dict = {"user_id": ObjectId(user_id)}
 
         # Substring search on title and content (regex, case-insensitive).
@@ -123,6 +150,13 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         title: Optional[str],
         content: Optional[str],
     ) -> Optional[Transcription]:
+        """
+        Update a transcription.
+        
+        NOT RETRIED: After a network timeout, we cannot know if the update
+        succeeded on the server. Retrying could apply the update twice or
+        overwrite intervening changes from other requests.
+        """
         try:
             oid = ObjectId(transcription_id)
         except Exception:
@@ -143,6 +177,13 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         return _doc_to_transcription(doc) if doc else None
 
     async def delete(self, transcription_id: str) -> bool:
+        """
+        Delete a transcription.
+        
+        NOT RETRIED: After a network timeout, we cannot know if the delete
+        succeeded on the server. Retrying could attempt to delete a
+        non-existent document or mask the original error.
+        """
         try:
             oid = ObjectId(transcription_id)
         except Exception:
@@ -150,7 +191,13 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         result = await self._col.delete_one({"_id": oid})
         return result.deleted_count > 0
 
+    @retry_async(max_attempts=3, initial_delay=1.0)
     async def get_stats_for_user(self, user_id: str) -> dict:
+        """
+        Get aggregate statistics for a user.
+        
+        RETRIED: Aggregation is a read operation, safe to retry on transient failures.
+        """
         owner = {"user_id": ObjectId(user_id)}
 
         # Totals via a simple $group (mongomock-compatible, no $facet)
