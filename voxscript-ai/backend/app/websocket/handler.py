@@ -53,7 +53,7 @@ from typing import Optional
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.ai.base import SpeechToTextProvider, TranscriptEvent, TranscriptEventType
-from app.ai.gemini_provider import GeminiLiveProvider
+from app.ai.whisper_provider import WhisperProvider
 from app.core.security import decode_access_token
 from app.database import get_database
 from app.repositories.transcription_repository import MongoTranscriptionRepository
@@ -70,12 +70,25 @@ _MAX_AUDIO_BYTES = 5 * 1024 * 1024
 
 def _build_provider(language: str = "en") -> SpeechToTextProvider:
     """
-    Factory — passes the session language to the provider so it can
-    configure the appropriate system instruction for Hinglish, Hindi, etc.
-    Swap this to WhisperProvider or any other implementation without
-    touching the rest of the handler.
+    Factory — creates WhisperProvider for FREE local speech-to-text.
+    
+    Whisper runs locally on your machine - no API keys, no billing!
+    Model downloads automatically on first run (~150MB for base model).
+    
+    Supported model sizes:
+      - tiny:   fastest, lowest accuracy (~1GB RAM)
+      - base:   good balance (DEFAULT)
+      - small:  better accuracy (~2GB RAM)
+      - medium: high accuracy (~5GB RAM)
+      - large:  best accuracy (~10GB RAM)
     """
-    return GeminiLiveProvider(language=language)
+    from app.core.config import get_settings
+    settings = get_settings()
+    
+    # Get model size from config (default: base)
+    model_size = getattr(settings, 'whisper_model_size', 'base')
+    
+    return WhisperProvider(model_size=model_size, language=language)
 
 
 async def _authenticate(token: Optional[str]) -> Optional[str]:

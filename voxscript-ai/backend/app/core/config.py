@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     # the Live streaming protocol and will reject every connection.
     gemini_model: str = "gemini-2.0-flash-live-001"
 
+    # ── Whisper (Local Speech-to-Text) ──────────────────────
+    # Model size: tiny, base, small, medium, large
+    # base = good balance of speed/accuracy (DEFAULT)
+    whisper_model_size: str = "base"
+
     # ── CORS ─────────────────────────────────────────────────
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

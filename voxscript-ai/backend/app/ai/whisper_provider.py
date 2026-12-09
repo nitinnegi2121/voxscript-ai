@@ -1,67 +1,281 @@
 """
-WhisperProvider — adapter stub for a self-hosted Whisper backend.
+WhisperProvider — Local Whisper (openai-whisper) for FREE speech-to-text.
 
-This class satisfies the SpeechToTextProvider interface and documents
-exactly what a Whisper integration would need to implement.
-It is NOT functional — it raises NotImplementedError on connect().
+This implementation runs Whisper locally on your machine - 100% FREE!
+No API keys, no billing, completely offline after model download.
 
-Purpose:
-  - Demonstrates the adapter pattern required by the architecture.
-  - Makes the provider swap visible and testable without a Whisper server.
-  - Future implementor only needs to fill in the four abstract methods.
+Audio processing:
+  - Buffers incoming PCM chunks
+  - Transcribes buffered audio periodically (every 3 seconds)
+  - Returns FINAL transcripts (no PARTIAL support yet)
 
-To wire a real Whisper backend:
-  1. Run whisper.cpp or faster-whisper as an HTTP/WebSocket server.
-  2. Set WHISPER_URL in .env.
-  3. Replace the NotImplementedError bodies below with actual HTTP/WS calls.
-  4. Swap GeminiLiveProvider for WhisperProvider in the WebSocket handler
-     factory (app/websocket/handler.py :: _build_provider()).
+Model sizes:
+  - tiny: fastest, least accurate (~1GB RAM)
+  - base: good balance (~1GB RAM) [DEFAULT]
+  - small: better accuracy (~2GB RAM)
+  - medium: high accuracy (~5GB RAM)
+  - large: best accuracy (~10GB RAM)
+
+First run downloads the model (~150MB for base model).
 """
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
-from typing import AsyncIterator
+import wave
+from typing import AsyncIterator, Optional
 
 from app.ai.base import SpeechToTextProvider, TranscriptEvent, TranscriptEventType
 
 logger = logging.getLogger(__name__)
 
+# Lazy import - only load Whisper when actually used
+_WhisperModel = None
+
+
+def _import_whisper():
+    global _WhisperModel
+    if _WhisperModel is None:
+        try:
+            from faster_whisper import WhisperModel
+            _WhisperModel = WhisperModel
+            logger.info("✓ Faster-Whisper loaded successfully")
+        except ImportError:
+            logger.error("❌ faster-whisper not installed. Run: pip install faster-whisper")
+            raise RuntimeError(
+                "faster-whisper package not installed. "
+                "Install it with: pip install faster-whisper"
+            )
+
 
 class WhisperProvider(SpeechToTextProvider):
     """
-    Adapter interface stub for a Whisper-based STT backend.
+    Local Whisper-based speech-to-text provider (FREE, runs on your PC).
 
-    Audio format expected by Whisper (OpenAI API compatible):
-      - 16-bit signed PCM, mono, 16 000 Hz (same as Gemini Live)
-      - Or a container format (WAV, MP3, …) accepted by the server.
+    Usage:
+        provider = WhisperProvider(model_size="base", language="en")
+        async with provider:
+            await provider.send_audio(pcm_bytes)
+            async for event in provider.receive_transcription():
+                handle(event)
     """
 
-    def __init__(self, endpoint_url: str = "") -> None:
-        self._url = endpoint_url
-        self._connected = False
+    def __init__(
+        self,
+        model_size: str = "base",
+        language: str = "en",
+    ) -> None:
+        """
+        Initialize Whisper provider.
+        
+        Args:
+            model_size: Whisper model size (tiny, base, small, medium, large)
+            language: Language code (en, hi, etc.) - Whisper auto-detects if None
+        """
+        self._model_size = model_size
+        self._language = language if language != "hinglish" else None  # Whisper auto-detects Hinglish
+        self._model = None
+        self._audio_buffer = bytearray()
+        self._is_connected = False
+        self._transcription_task = None
+        self._stop_event = asyncio.Event()
+        self._result_queue: asyncio.Queue = asyncio.Queue()
+        
+        # Audio format constants (16-bit PCM, mono, 16kHz)
+        self._sample_rate = 16000
+        self._sample_width = 2  # 16-bit = 2 bytes
+        self._channels = 1
+        
+        # Transcribe every 3 seconds of audio
+        self._chunk_duration = 3.0
+        self._chunk_size_bytes = int(self._sample_rate * self._sample_width * self._chunk_duration)
 
     async def connect(self) -> None:
-        raise NotImplementedError(
-            "WhisperProvider is a stub. "
-            "Implement a real Whisper server connection here."
+        """Load the Whisper model (downloads on first run)."""
+        _import_whisper()
+        
+        logger.info(f"Loading Faster-Whisper model '{self._model_size}'... (may take 10-30s on first run)")
+        
+        # Load model in thread pool to avoid blocking
+        loop = asyncio.get_event_loop()
+        self._model = await loop.run_in_executor(
+            None,
+            lambda: _WhisperModel(self._model_size, device="cpu", compute_type="int8")
         )
+        
+        self._is_connected = True
+        self._stop_event.clear()
+        
+        # Start background transcription task
+        self._transcription_task = asyncio.create_task(self._transcription_loop())
+        
+        logger.info(f"✓ Faster-Whisper model '{self._model_size}' loaded and ready!")
 
     async def send_audio(self, audio_bytes: bytes) -> None:
-        raise NotImplementedError(
-            "WhisperProvider is a stub. "
-            "Buffer and stream audio_bytes to the Whisper endpoint."
-        )
+        """Buffer incoming audio chunks."""
+        if not self._is_connected:
+            raise RuntimeError("WhisperProvider.connect() must be called first.")
+        
+        self._audio_buffer.extend(audio_bytes)
 
     async def receive_transcription(self) -> AsyncIterator[TranscriptEvent]:
-        raise NotImplementedError(
-            "WhisperProvider is a stub. "
-            "Yield TranscriptEvent(PARTIAL/FINAL) from the Whisper response stream."
-        )
-        # Satisfy the type checker — this line is unreachable.
-        yield TranscriptEvent(type=TranscriptEventType.FINAL, text="")  # pragma: no cover
+        """
+        Yield transcription events as they become available.
+        
+        Note: Whisper processes in chunks, so there's a delay (~3 seconds).
+        PARTIAL events are not supported yet - only FINAL transcripts.
+        """
+        if not self._is_connected:
+            raise RuntimeError("WhisperProvider.connect() must be called first.")
+        
+        try:
+            while True:
+                # Wait for transcription result with timeout
+                try:
+                    event = await asyncio.wait_for(self._result_queue.get(), timeout=0.1)
+                    yield event
+                except asyncio.TimeoutError:
+                    # Check if we should stop
+                    if self._stop_event.is_set() and self._result_queue.empty():
+                        break
+                    continue
+                    
+        except asyncio.CancelledError:
+            logger.debug("WhisperProvider: receive_transcription cancelled")
+            return
 
     async def close(self) -> None:
-        raise NotImplementedError(
-            "WhisperProvider is a stub. "
-            "Close the WebSocket/HTTP connection to the Whisper server."
-        )
+        """Stop transcription and cleanup."""
+        if not self._is_connected:
+            return
+        
+        self._stop_event.set()
+        
+        # Process any remaining audio
+        if len(self._audio_buffer) > 0:
+            await self._transcribe_buffer()
+        
+        # Cancel transcription task
+        if self._transcription_task:
+            self._transcription_task.cancel()
+            try:
+                await self._transcription_task
+            except asyncio.CancelledError:
+                pass
+        
+        self._is_connected = False
+        logger.info("WhisperProvider: session closed")
+
+    async def _transcription_loop(self):
+        """Background task that periodically transcribes buffered audio."""
+        try:
+            while not self._stop_event.is_set():
+                # Wait for enough audio to accumulate
+                await asyncio.sleep(1.0)
+                
+                # Check if we have enough audio to transcribe
+                if len(self._audio_buffer) >= self._chunk_size_bytes:
+                    await self._transcribe_buffer()
+                    
+        except asyncio.CancelledError:
+            logger.debug("Transcription loop cancelled")
+        except Exception as e:
+            logger.error(f"Transcription loop error: {e}")
+            await self._result_queue.put(
+                TranscriptEvent(
+                    type=TranscriptEventType.ERROR,
+                    error_message=str(e)
+                )
+            )
+
+    async def _transcribe_buffer(self):
+        """Transcribe the current audio buffer."""
+        if len(self._audio_buffer) == 0:
+            return
+        
+        try:
+            # Convert PCM buffer to WAV format for Whisper
+            audio_data = bytes(self._audio_buffer)
+            self._audio_buffer.clear()
+            
+            # Create WAV file in memory
+            wav_buffer = io.BytesIO()
+            with wave.open(wav_buffer, 'wb') as wav_file:
+                wav_file.setnchannels(self._channels)
+                wav_file.setsampwidth(self._sample_width)
+                wav_file.setframerate(self._sample_rate)
+                wav_file.writeframes(audio_data)
+            
+            wav_buffer.seek(0)
+            
+            # Run Whisper transcription in thread pool (CPU-intensive)
+            loop = asyncio.get_event_loop()
+            result = await loop.run_in_executor(
+                None,
+                self._transcribe_audio_sync,
+                wav_buffer
+            )
+            
+            # Send result if we got text
+            if result and result.strip():
+                await self._result_queue.put(
+                    TranscriptEvent(
+                        type=TranscriptEventType.FINAL,
+                        text=result.strip()
+                    )
+                )
+                logger.debug(f"Transcribed: {result[:50]}...")
+                
+        except Exception as e:
+            logger.error(f"Transcription error: {e}")
+            await self._result_queue.put(
+                TranscriptEvent(
+                    type=TranscriptEventType.ERROR,
+                    error_message=f"Transcription failed: {str(e)}"
+                )
+            )
+
+    def _transcribe_audio_sync(self, wav_buffer: io.BytesIO) -> str:
+        """
+        Synchronous transcription (runs in thread pool).
+        
+        Args:
+            wav_buffer: WAV audio data
+            
+        Returns:
+            Transcribed text
+        """
+        try:
+            # Save to temp file (Whisper expects file path)
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp:
+                tmp.write(wav_buffer.read())
+                tmp_path = tmp.name
+            
+            try:
+                # Transcribe with Faster-Whisper
+                segments, info = self._model.transcribe(
+                    tmp_path,
+                    language=self._language,
+                    beam_size=1,  # Faster processing
+                    vad_filter=True  # Filter silence
+                )
+                
+                # Collect all segments
+                text_parts = []
+                for segment in segments:
+                    text_parts.append(segment.text)
+                
+                return " ".join(text_parts).strip()
+            finally:
+                # Clean up temp file
+                import os
+                try:
+                    os.unlink(tmp_path)
+                except:
+                    pass
+                    
+        except Exception as e:
+            logger.error(f"Whisper transcription error: {e}")
+            return ""
