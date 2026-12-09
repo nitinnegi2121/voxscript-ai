@@ -287,3 +287,111 @@ class TestHealth:
         body = resp.json()
         assert "status" in body
         assert "database" in body
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Input Sanitization Tests
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestInputSanitization:
+    """Test that user inputs are sanitized to remove control characters."""
+
+    async def test_register_name_with_control_chars_removed(
+        self, test_client: AsyncClient
+    ):
+        """Control characters in name should be removed."""
+        resp = await test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "John\x00\x01Doe",  # Contains null byte and SOH
+                "email": "sanitize1@example.com",
+                "password": "SecureP@ss1",
+            },
+        )
+        assert resp.status_code == 201
+        user_data = resp.json()
+        # Control chars should be replaced with spaces and normalized
+        assert user_data["user"]["name"] == "John Doe"
+
+    async def test_register_name_with_zero_width_space(
+        self, test_client: AsyncClient
+    ):
+        """Zero-width spaces should be replaced with normal spaces."""
+        resp = await test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "Jane\u200BSmith",  # Contains zero-width space
+                "email": "sanitize2@example.com",
+                "password": "SecureP@ss1",
+            },
+        )
+        assert resp.status_code == 201
+        user_data = resp.json()
+        # Zero-width space should become normal space
+        assert user_data["user"]["name"] == "Jane Smith"
+
+    async def test_register_name_with_excessive_whitespace(
+        self, test_client: AsyncClient
+    ):
+        """Excessive whitespace should be normalized."""
+        resp = await test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "  Bob    Johnson  ",  # Extra spaces
+                "email": "sanitize3@example.com",
+                "password": "SecureP@ss1",
+            },
+        )
+        assert resp.status_code == 201
+        user_data = resp.json()
+        # Spaces should be normalized
+        assert user_data["user"]["name"] == "Bob Johnson"
+
+    async def test_register_name_preserves_hindi(
+        self, test_client: AsyncClient
+    ):
+        """Hindi characters in names should be preserved."""
+        resp = await test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "राज कुमार",  # Hindi name
+                "email": "sanitize4@example.com",
+                "password": "SecureP@ss1",
+            },
+        )
+        assert resp.status_code == 201
+        user_data = resp.json()
+        # Hindi text should be preserved
+        assert user_data["user"]["name"] == "राज कुमार"
+
+    async def test_register_name_preserves_emojis(
+        self, test_client: AsyncClient
+    ):
+        """Emojis in names should be preserved."""
+        resp = await test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "Alex 😊",  # Name with emoji
+                "email": "sanitize5@example.com",
+                "password": "SecureP@ss1",
+            },
+        )
+        assert resp.status_code == 201
+        user_data = resp.json()
+        # Emoji should be preserved
+        assert user_data["user"]["name"] == "Alex 😊"
+
+    async def test_register_name_all_control_chars_rejected(
+        self, test_client: AsyncClient
+    ):
+        """Name with only control characters should be rejected."""
+        resp = await test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "\x00\x01\x02",  # Only control chars
+                "email": "sanitize6@example.com",
+                "password": "SecureP@ss1",
+            },
+        )
+        # Should fail validation (blank after sanitization)
+        assert resp.status_code == 422

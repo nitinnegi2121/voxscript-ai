@@ -322,3 +322,180 @@ class TestDashboardStats:
         _create(tc, alice, "A", "one two", "en", 10.0)
         r = tc.get("/api/transcriptions/stats", headers=_auth(bob))
         assert r.json()["total_transcriptions"] == 0
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Input Sanitization Tests for Transcriptions
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestTranscriptionSanitization:
+    """Test that transcription inputs are properly sanitized."""
+
+    async def test_create_title_with_control_chars_removed(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Control characters in title should be removed."""
+        resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Meeting\x00\x01Notes",  # Control chars
+                "content": "Discussion about project.",
+                "language": "en",
+                "duration_seconds": 60.0,
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        # Control chars should be replaced with spaces
+        assert data["title"] == "Meeting Notes"
+
+    async def test_create_title_with_zero_width_space(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Zero-width spaces in title should be replaced."""
+        resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Project\u200BUpdate",  # Zero-width space
+                "content": "Status update meeting.",
+                "language": "en",
+                "duration_seconds": 45.0,
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["title"] == "Project Update"
+
+    async def test_create_content_with_excessive_newlines_normalized(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Excessive newlines in content should be normalized."""
+        resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Multiline Test",
+                "content": "Para 1\n\n\n\n\nPara 2",  # 5 newlines
+                "language": "en",
+                "duration_seconds": 30.0,
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        # Should be normalized to max 2 newlines
+        assert data["content"] == "Para 1\n\nPara 2"
+
+    async def test_create_preserves_hindi_in_content(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Hindi text in content should be preserved."""
+        hindi_content = "नमस्ते\nआज मौसम अच्छा है"
+        resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Hindi Test",
+                "content": hindi_content,
+                "language": "hi",
+                "duration_seconds": 20.0,
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["content"] == hindi_content
+
+    async def test_create_preserves_emojis_in_content(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Emojis in content should be preserved."""
+        emoji_content = "Great meeting! 😊\nCoffee break ☕"
+        resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Emoji Test",
+                "content": emoji_content,
+                "language": "en",
+                "duration_seconds": 15.0,
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["content"] == emoji_content
+
+    async def test_update_title_sanitized(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Updating title should sanitize input."""
+        # Create a transcription first
+        create_resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Original Title",
+                "content": "Some content",
+                "language": "en",
+                "duration_seconds": 10.0,
+            },
+            headers=auth_headers,
+        )
+        assert create_resp.status_code == 201
+        transcription_id = create_resp.json()["id"]
+
+        # Update with control characters in title
+        update_resp = await test_client.put(
+            f"/api/transcriptions/{transcription_id}",
+            json={"title": "New\x00\x01Title"},
+            headers=auth_headers,
+        )
+        assert update_resp.status_code == 200
+        data = update_resp.json()
+        assert data["title"] == "New Title"
+
+    async def test_search_query_sanitized(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Search queries should be sanitized."""
+        # Create a transcription to search for
+        await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Searchable Content",
+                "content": "This is test content for searching.",
+                "language": "en",
+                "duration_seconds": 20.0,
+            },
+            headers=auth_headers,
+        )
+
+        # Search with control characters
+        search_resp = await test_client.get(
+            "/api/transcriptions",
+            params={"search": "test\x00\x01content"},
+            headers=auth_headers,
+        )
+        assert search_resp.status_code == 200
+        # Should work despite control chars (sanitized on backend)
+        data = search_resp.json()
+        assert data["total"] >= 1
+
+    async def test_create_content_preserves_legitimate_newlines(
+        self, test_client: AsyncClient, auth_headers: dict[str, str]
+    ):
+        """Legitimate paragraph breaks should be preserved."""
+        content_with_breaks = "Introduction\n\nMain point 1\n\nConclusion"
+        resp = await test_client.post(
+            "/api/transcriptions",
+            json={
+                "title": "Structured Content",
+                "content": content_with_breaks,
+                "language": "en",
+                "duration_seconds": 60.0,
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        # Double newlines (paragraph breaks) should be preserved
+        assert data["content"] == content_with_breaks
