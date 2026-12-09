@@ -43,6 +43,35 @@ def reset_settings_cache():
     get_settings.cache_clear()
 
 
+# ── Reset rate limiter between tests ──────────────────────────────────────────
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    """
+    Reset the rate limiter state between tests.
+    
+    Without this, all test client requests share the same 127.0.0.1 IP
+    and exhaust the rate limit bucket (60 requests total).
+    
+    In development (test environment), X-Forwarded-For is not trusted
+    (security feature), so all tests share the client.host IP.
+    """
+    # Import here to access the actual limiter instance from main.py
+    from main import app
+    
+    # Find the RateLimitMiddleware in the middleware stack
+    for middleware in app.user_middleware:
+        if hasattr(middleware, 'cls'):
+            from app.core.rate_limiter import RateLimitMiddleware
+            if middleware.cls == RateLimitMiddleware:
+                # Access the limiter instance from middleware kwargs
+                limiter = middleware.kwargs.get('limiter')
+                if limiter:
+                    limiter._buckets.clear()
+                break
+    
+    yield
+
+
 # ── In-memory MongoDB ─────────────────────────────────────────────────────────
 @pytest_asyncio.fixture()
 async def mock_db():

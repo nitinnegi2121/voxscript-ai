@@ -23,6 +23,7 @@ from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.transcriptions import router as transcriptions_router
 from app.core.config import get_settings
+from app.core.rate_limiter import RateLimitMiddleware, create_rate_limiter
 from app.database import close_db, connect_db
 from app.websocket.router import router as ws_router
 
@@ -83,6 +84,12 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # ── Rate Limiting ─────────────────────────────────────────────────────────
+    # In-memory rate limiter (per-instance, not shared across containers)
+    # Exempt paths: /health, /docs, /redoc, /openapi.json
+    rate_limiter = create_rate_limiter()
+    app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 
     # ── Routers ───────────────────────────────────────────────────────────────
     app.include_router(health_router)
