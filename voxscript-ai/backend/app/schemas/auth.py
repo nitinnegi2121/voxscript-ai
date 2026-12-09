@@ -7,6 +7,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from app.core.sanitization import sanitize_single_line
+
 
 # ── Request bodies ────────────────────────────────────────────────────────────
 
@@ -18,9 +20,11 @@ class RegisterRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def name_must_not_be_blank(cls, v: str) -> str:
-        if not v.strip():
+        # Sanitize: remove control chars, zero-width spaces, etc.
+        sanitized = sanitize_single_line(v)
+        if not sanitized:
             raise ValueError("name must not be blank")
-        return v.strip()
+        return sanitized
 
     @field_validator("password")
     @classmethod

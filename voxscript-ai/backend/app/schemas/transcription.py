@@ -6,7 +6,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.core.sanitization import (
+    sanitize_multiline,
+    sanitize_search_query,
+    sanitize_single_line,
+)
 
 
 TranscriptionStatus = Literal["active", "completed", "error"]
@@ -20,10 +26,50 @@ class CreateTranscriptionRequest(BaseModel):
     language: str = Field(default="en", max_length=20, examples=["en", "hi", "hinglish"])
     duration_seconds: float = Field(..., ge=0, examples=[42.5])
 
+    @field_validator("title")
+    @classmethod
+    def sanitize_title(cls, v: str) -> str:
+        """Remove control characters and normalize whitespace from title."""
+        sanitized = sanitize_single_line(v)
+        if not sanitized:
+            raise ValueError("title must not be blank after sanitization")
+        return sanitized
+
+    @field_validator("content")
+    @classmethod
+    def sanitize_content(cls, v: str) -> str:
+        """Remove control characters while preserving newlines in content."""
+        sanitized = sanitize_multiline(v)
+        if not sanitized:
+            raise ValueError("content must not be blank after sanitization")
+        return sanitized
+
 
 class UpdateTranscriptionRequest(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=200)
     content: Optional[str] = Field(None, min_length=1)
+
+    @field_validator("title")
+    @classmethod
+    def sanitize_title(cls, v: Optional[str]) -> Optional[str]:
+        """Remove control characters and normalize whitespace from title."""
+        if v is None:
+            return None
+        sanitized = sanitize_single_line(v)
+        if not sanitized:
+            raise ValueError("title must not be blank after sanitization")
+        return sanitized
+
+    @field_validator("content")
+    @classmethod
+    def sanitize_content(cls, v: Optional[str]) -> Optional[str]:
+        """Remove control characters while preserving newlines in content."""
+        if v is None:
+            return None
+        sanitized = sanitize_multiline(v)
+        if not sanitized:
+            raise ValueError("content must not be blank after sanitization")
+        return sanitized
 
 
 # ── Response bodies ───────────────────────────────────────────────────────────
@@ -60,6 +106,16 @@ class TranscriptionQueryParams(BaseModel):
     sort: Literal["newest", "oldest"] = "newest"
     date_from: Optional[datetime] = None
     date_to: Optional[datetime] = None
+
+    @field_validator("search")
+    @classmethod
+    def sanitize_search(cls, v: Optional[str]) -> Optional[str]:
+        """Sanitize search query to remove control characters."""
+        if v is None:
+            return None
+        sanitized = sanitize_search_query(v)
+        # Return None if search becomes empty after sanitization
+        return sanitized if sanitized else None
 
 
 # ── Dashboard stats ───────────────────────────────────────────────────────────
