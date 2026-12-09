@@ -16,18 +16,15 @@ python-jose[cryptography]==3.3.0
 argon2-cffi==23.1.0
 passlib[argon2]==1.7.4
 
-# ─── HTTP client (for Gemini REST / health checks) ────────
+# ─── HTTP client (for health checks) ──────────────────────
 httpx==0.27.0
-
-# ─── Google Gemini (new unified GenAI SDK — supports Live API) ────────────────
-google-genai>=1.5.0
 
 # ─── WebSocket support (bundled in fastapi/uvicorn, but
 #     websockets is needed as the low-level transport) ──────
 websockets==12.0
 
 # ─── Async utilities ──────────────────────────────────────
-anyio==4.4.0
+anyio>=4.8.0
 
 # ─── OpenAI Whisper API (for production) ──────────────────
 openai>=1.0.0
