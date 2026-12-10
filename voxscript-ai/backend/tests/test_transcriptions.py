@@ -322,3 +322,360 @@ class TestDashboardStats:
         _create(tc, alice, "A", "one two", "en", 10.0)
         r = tc.get("/api/transcriptions/stats", headers=_auth(bob))
         assert r.json()["total_transcriptions"] == 0
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Enhanced Query Features (PR #4)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestEnhancedSorting:
+    """Test multi-field sorting with backward compatibility."""
+    
+    def test_sort_by_duration_desc(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Short", "content", "en", 10.0)
+        _create(tc, alice, "Medium", "content", "en", 50.0)
+        _create(tc, alice, "Long", "content", "en", 100.0)
+        r = tc.get("/api/transcriptions?sort=duration_desc", headers=_auth(alice))
+        assert r.status_code == 200
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles == ["Long", "Medium", "Short"]
+    
+    def test_sort_by_duration_asc(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Short", "content", "en", 10.0)
+        _create(tc, alice, "Long", "content", "en", 100.0)
+        r = tc.get("/api/transcriptions?sort=duration_asc", headers=_auth(alice))
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles == ["Short", "Long"]
+    
+    def test_sort_by_title_asc(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Zebra", "content")
+        _create(tc, alice, "Apple", "content")
+        _create(tc, alice, "Mango", "content")
+        r = tc.get("/api/transcriptions?sort=title_asc", headers=_auth(alice))
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles == ["Apple", "Mango", "Zebra"]
+    
+    def test_sort_by_title_desc(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Apple", "content")
+        _create(tc, alice, "Zebra", "content")
+        r = tc.get("/api/transcriptions?sort=title_desc", headers=_auth(alice))
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles == ["Zebra", "Apple"]
+    
+    def test_backward_compat_newest(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "First", "content")
+        _create(tc, alice, "Second", "content")
+        r = tc.get("/api/transcriptions?sort=newest", headers=_auth(alice))
+        assert r.status_code == 200
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles.index("Second") < titles.index("First")
+    
+    def test_backward_compat_oldest(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "First", "content")
+        _create(tc, alice, "Second", "content")
+        r = tc.get("/api/transcriptions?sort=oldest", headers=_auth(alice))
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles.index("First") < titles.index("Second")
+    
+    def test_explicit_created_at_desc(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "A", "content")
+        _create(tc, alice, "B", "content")
+        r = tc.get("/api/transcriptions?sort=created_at_desc", headers=_auth(alice))
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles.index("B") < titles.index("A")
+    
+    def test_default_sort_is_newest(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "First", "content")
+        _create(tc, alice, "Last", "content")
+        r = tc.get("/api/transcriptions", headers=_auth(alice))
+        titles = [item["title"] for item in r.json()["items"]]
+        assert titles.index("Last") < titles.index("First")
+
+
+class TestLanguageFiltering:
+    """Test filtering by language."""
+    
+    def test_filter_single_language(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "English doc", "Hello world", "en")
+        _create(tc, alice, "Hindi doc", "Namaste duniya", "hi")
+        _create(tc, alice, "Hinglish doc", "Hello duniya", "hinglish")
+        r = tc.get("/api/transcriptions?languages=hi", headers=_auth(alice))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["language"] == "hi"
+    
+    def test_filter_multiple_languages(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "English doc", "content", "en")
+        _create(tc, alice, "Hindi doc", "content", "hi")
+        _create(tc, alice, "Spanish doc", "content", "es")
+        r = tc.get("/api/transcriptions?languages=en,hi", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 2
+        languages = {item["language"] for item in body["items"]}
+        assert languages == {"en", "hi"}
+    
+    def test_language_filter_case_insensitive(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Doc", "content", "EN")
+        r = tc.get("/api/transcriptions?languages=en", headers=_auth(alice))
+        assert r.json()["total"] == 1
+    
+    def test_nonexistent_language_returns_empty(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Doc", "content", "en")
+        r = tc.get("/api/transcriptions?languages=xyz", headers=_auth(alice))
+        assert r.json()["total"] == 0
+    
+    def test_language_filter_with_whitespace(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Doc1", "content", "en")
+        _create(tc, alice, "Doc2", "content", "hi")
+        r = tc.get("/api/transcriptions?languages=en,%20hi", headers=_auth(alice))
+        assert r.json()["total"] == 2
+
+
+class TestStatusFiltering:
+    """Test filtering by transcription status."""
+    
+    def test_filter_by_completed_status(self, env):
+        tc, db, alice, _ = env
+        # All created transcriptions have status="completed"
+        _create(tc, alice, "Doc", "content")
+        r = tc.get("/api/transcriptions?status=completed", headers=_auth(alice))
+        assert r.status_code == 200
+        assert r.json()["total"] == 1
+    
+    def test_filter_by_error_status_returns_empty(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Doc", "content")
+        r = tc.get("/api/transcriptions?status=error", headers=_auth(alice))
+        assert r.json()["total"] == 0
+
+
+class TestDurationFiltering:
+    """Test filtering by duration ranges."""
+    
+    def test_filter_min_duration(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Short", "content", "en", 10.0)
+        _create(tc, alice, "Medium", "content", "en", 50.0)
+        _create(tc, alice, "Long", "content", "en", 100.0)
+        r = tc.get("/api/transcriptions?min_duration=50", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 2
+        titles = {item["title"] for item in body["items"]}
+        assert titles == {"Medium", "Long"}
+    
+    def test_filter_max_duration(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Short", "content", "en", 10.0)
+        _create(tc, alice, "Long", "content", "en", 100.0)
+        r = tc.get("/api/transcriptions?max_duration=50", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "Short"
+    
+    def test_filter_duration_range(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Very Short", "content", "en", 5.0)
+        _create(tc, alice, "Short", "content", "en", 20.0)
+        _create(tc, alice, "Medium", "content", "en", 50.0)
+        _create(tc, alice, "Long", "content", "en", 150.0)
+        r = tc.get("/api/transcriptions?min_duration=15&max_duration=100", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 2
+        titles = {item["title"] for item in body["items"]}
+        assert titles == {"Short", "Medium"}
+    
+    def test_min_greater_than_max_duration_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?min_duration=100&max_duration=50", headers=_auth(alice))
+        assert r.status_code == 422
+    
+    def test_zero_duration_filtering(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Zero", "content", "en", 0.0)
+        _create(tc, alice, "Positive", "content", "en", 10.0)
+        r = tc.get("/api/transcriptions?min_duration=0&max_duration=5", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "Zero"
+
+
+class TestWordCountFiltering:
+    """Test filtering by word count ranges."""
+    
+    def test_filter_min_words(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Short", "one two")        # 2 words
+        _create(tc, alice, "Long", "one two three four five")  # 5 words
+        r = tc.get("/api/transcriptions?min_words=3", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "Long"
+    
+    def test_filter_max_words(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Short", "one two")        # 2 words
+        _create(tc, alice, "Long", "one two three four five")  # 5 words
+        r = tc.get("/api/transcriptions?max_words=3", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "Short"
+    
+    def test_filter_word_range(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "One", "a")               # 1 word
+        _create(tc, alice, "Five", "a b c d e")       # 5 words
+        _create(tc, alice, "Ten", "a b c d e f g h i j")  # 10 words
+        r = tc.get("/api/transcriptions?min_words=3&max_words=7", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "Five"
+    
+    def test_min_greater_than_max_words_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?min_words=100&max_words=50", headers=_auth(alice))
+        assert r.status_code == 422
+
+
+class TestCombinedFilters:
+    """Test combining multiple filters."""
+    
+    def test_language_and_duration(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "EN Short", "content", "en", 10.0)
+        _create(tc, alice, "EN Long", "content", "en", 100.0)
+        _create(tc, alice, "HI Long", "content", "hi", 100.0)
+        r = tc.get("/api/transcriptions?languages=en&min_duration=50", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "EN Long"
+    
+    def test_language_duration_and_sort(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "EN 10", "content", "en", 10.0)
+        _create(tc, alice, "EN 50", "content", "en", 50.0)
+        _create(tc, alice, "EN 100", "content", "en", 100.0)
+        _create(tc, alice, "HI 100", "content", "hi", 100.0)
+        r = tc.get("/api/transcriptions?languages=en&sort=duration_asc", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 3
+        titles = [item["title"] for item in body["items"]]
+        assert titles == ["EN 10", "EN 50", "EN 100"]
+    
+    def test_search_with_language_filter(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "EN Meeting", "standup discussion", "en")
+        _create(tc, alice, "HI Meeting", "standup discussion", "hi")
+        r = tc.get("/api/transcriptions?search=meeting&languages=en", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["language"] == "en"
+    
+    def test_all_filters_combined(self, env):
+        tc, db, alice, _ = env
+        _create(tc, alice, "Match", "one two three four five", "en", 50.0)
+        _create(tc, alice, "No Lang", "one two three four five", "hi", 50.0)
+        _create(tc, alice, "No Duration", "one two three four five", "en", 10.0)
+        _create(tc, alice, "No Words", "one", "en", 50.0)
+        r = tc.get(
+            "/api/transcriptions?languages=en&min_duration=40&max_duration=60&min_words=3&max_words=10",
+            headers=_auth(alice)
+        )
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["title"] == "Match"
+
+
+class TestPaginationWithFilters:
+    """Test that pagination works correctly with filters."""
+    
+    def test_pagination_maintains_filter_totals(self, env):
+        tc, db, alice, _ = env
+        for i in range(5):
+            _create(tc, alice, f"EN {i}", "content", "en")
+        for i in range(3):
+            _create(tc, alice, f"HI {i}", "content", "hi")
+        
+        r = tc.get("/api/transcriptions?languages=en&page=1&page_size=3", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 5
+        assert len(body["items"]) == 3
+        assert body["total_pages"] == 2
+    
+    def test_large_page_size_with_filters(self, env):
+        tc, db, alice, _ = env
+        for i in range(50):
+            _create(tc, alice, f"Doc {i}", "content", "en", 10.0 + i)
+        
+        r = tc.get("/api/transcriptions?min_duration=30&page_size=100", headers=_auth(alice))
+        body = r.json()
+        assert body["total"] == 30
+        assert len(body["items"]) == 30
+
+
+class TestUserIsolationWithFilters:
+    """Ensure filters respect user ownership boundaries."""
+    
+    def test_language_filter_only_shows_own_transcriptions(self, env):
+        tc, db, alice, bob = env
+        _create(tc, alice, "Alice EN", "content", "en")
+        _create(tc, bob, "Bob EN", "content", "en")
+        
+        r_alice = tc.get("/api/transcriptions?languages=en", headers=_auth(alice))
+        r_bob = tc.get("/api/transcriptions?languages=en", headers=_auth(bob))
+        
+        assert r_alice.json()["total"] == 1
+        assert r_alice.json()["items"][0]["title"] == "Alice EN"
+        assert r_bob.json()["total"] == 1
+        assert r_bob.json()["items"][0]["title"] == "Bob EN"
+    
+    def test_duration_filter_respects_ownership(self, env):
+        tc, db, alice, bob = env
+        _create(tc, alice, "Alice Long", "content", "en", 100.0)
+        _create(tc, bob, "Bob Long", "content", "en", 100.0)
+        
+        r_alice = tc.get("/api/transcriptions?min_duration=50", headers=_auth(alice))
+        assert r_alice.json()["total"] == 1
+        assert r_alice.json()["items"][0]["title"] == "Alice Long"
+
+
+class TestInvalidParameters:
+    """Test validation of invalid query parameters."""
+    
+    def test_negative_page_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?page=0", headers=_auth(alice))
+        assert r.status_code == 422
+    
+    def test_negative_page_size_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?page_size=0", headers=_auth(alice))
+        assert r.status_code == 422
+    
+    def test_page_size_over_100_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?page_size=101", headers=_auth(alice))
+        assert r.status_code == 422
+    
+    def test_negative_duration_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?min_duration=-10", headers=_auth(alice))
+        assert r.status_code == 422
+    
+    def test_negative_words_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?min_words=-5", headers=_auth(alice))
+        assert r.status_code == 422

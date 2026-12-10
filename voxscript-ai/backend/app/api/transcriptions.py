@@ -84,6 +84,21 @@ async def list_transcriptions(
     Paginated listing with optional substring search, newest/oldest
     sorting, and created_at date-range filtering.
     """
+    # Validate range parameters
+    if params.min_duration is not None and params.max_duration is not None:
+        if params.min_duration > params.max_duration:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="min_duration must be less than or equal to max_duration"
+            )
+    
+    if params.min_words is not None and params.max_words is not None:
+        if params.min_words > params.max_words:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="min_words must be less than or equal to max_words"
+            )
+    
     try:
         return await svc.list_for_user(current_user.id, params)
     except (TranscriptionNotFoundError, TranscriptionOwnershipError) as exc:
