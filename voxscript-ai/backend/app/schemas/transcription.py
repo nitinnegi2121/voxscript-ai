@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 TranscriptionStatus = Literal["active", "completed", "error"]
@@ -83,19 +83,6 @@ class TranscriptionQueryParams(BaseModel):
     # Word count filtering
     min_words: Optional[int] = Field(default=None, ge=0)
     max_words: Optional[int] = Field(default=None, ge=0)
-    
-    @model_validator(mode='after')
-    def validate_ranges(self) -> 'TranscriptionQueryParams':
-        """Validate min/max ranges."""
-        if self.min_duration is not None and self.max_duration is not None:
-            if self.min_duration > self.max_duration:
-                raise ValueError("min_duration cannot be greater than max_duration")
-        
-        if self.min_words is not None and self.max_words is not None:
-            if self.min_words > self.max_words:
-                raise ValueError("min_words cannot be greater than max_words")
-        
-        return self
 
 
 # ── Dashboard stats ───────────────────────────────────────────────────────────

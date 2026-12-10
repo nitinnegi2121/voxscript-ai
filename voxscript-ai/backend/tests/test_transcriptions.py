@@ -498,6 +498,11 @@ class TestDurationFiltering:
         titles = {item["title"] for item in body["items"]}
         assert titles == {"Short", "Medium"}
     
+    def test_min_greater_than_max_duration_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?min_duration=100&max_duration=50", headers=_auth(alice))
+        assert r.status_code == 422
+    
     def test_zero_duration_filtering(self, env):
         tc, db, alice, _ = env
         _create(tc, alice, "Zero", "content", "en", 0.0)
@@ -538,6 +543,11 @@ class TestWordCountFiltering:
         body = r.json()
         assert body["total"] == 1
         assert body["items"][0]["title"] == "Five"
+    
+    def test_min_greater_than_max_words_rejected(self, env):
+        tc, db, alice, _ = env
+        r = tc.get("/api/transcriptions?min_words=100&max_words=50", headers=_auth(alice))
+        assert r.status_code == 422
 
 
 class TestCombinedFilters:

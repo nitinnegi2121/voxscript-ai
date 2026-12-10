@@ -89,20 +89,18 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         List transcriptions with comprehensive filtering, sorting, and search.
         
         Search Strategy:
-        - Attempts MongoDB $text search if available (uses existing text index)
-        - Falls back to regex for mongomock compatibility in tests
-        - Text search provides relevance-based results when available
+        - Uses regex-based substring matching for mongomock compatibility
+        - Case-insensitive search on title and content fields
+        - Text index exists but is not actively used (future optimization opportunity)
         """
         query: dict = {"user_id": ObjectId(user_id)}
-        projection = None
         
         # ── Search ──────────────────────────────────────────────────────────
-        # Try MongoDB text search first (uses the existing text index).
-        # If $text fails (mongomock or index missing), fall back to regex.
+        # Regex-based search for mongomock compatibility in tests.
+        # Production MongoDB could use $text search with the existing text index,
+        # but this implementation prioritizes test compatibility.
         if search:
             search_term = search.strip()
-            # For now, use regex fallback for mongomock compatibility
-            # In production MongoDB, $text search would be used automatically
             escaped = _re.escape(search_term)
             pattern = _re.compile(escaped, _re.IGNORECASE)
             query["$or"] = [
