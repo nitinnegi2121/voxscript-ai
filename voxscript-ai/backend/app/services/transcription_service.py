@@ -125,6 +125,11 @@ class TranscriptionService:
         user_id: str,
         params: TranscriptionQueryParams,
     ) -> PaginatedTranscriptionsResponse:
+        # Parse languages parameter (comma-separated string to list)
+        languages = None
+        if params.languages:
+            languages = [lang.strip() for lang in params.languages.split(",") if lang.strip()]
+        
         items, total = await self._transcriptions.list_by_user(
             user_id=user_id,
             page=params.page,
@@ -133,6 +138,12 @@ class TranscriptionService:
             sort=params.sort,
             date_from=params.date_from,
             date_to=params.date_to,
+            languages=languages,
+            status=params.status,
+            min_duration=params.min_duration,
+            max_duration=params.max_duration,
+            min_words=params.min_words,
+            max_words=params.max_words,
         )
         return PaginatedTranscriptionsResponse(
             items=[self.to_response(t) for t in items],

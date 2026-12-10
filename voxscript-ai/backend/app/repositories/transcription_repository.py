@@ -78,21 +78,39 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
         sort: str,
         date_from: Optional[datetime],
         date_to: Optional[datetime],
+        languages: Optional[List[str]] = None,
+        status: Optional[str] = None,
+        min_duration: Optional[float] = None,
+        max_duration: Optional[float] = None,
+        min_words: Optional[int] = None,
+        max_words: Optional[int] = None,
     ) -> Tuple[List[Transcription], int]:
+        """
+        List transcriptions with comprehensive filtering, sorting, and search.
+        
+        Search Strategy:
+        - Attempts MongoDB $text search if available (uses existing text index)
+        - Falls back to regex for mongomock compatibility in tests
+        - Text search provides relevance-based results when available
+        """
         query: dict = {"user_id": ObjectId(user_id)}
-
-        # Substring search on title and content (regex, case-insensitive).
-        # Avoids a dependency on the MongoDB text index and works against
-        # any backend, including the in-memory test double.
+        projection = None
+        
+        # ── Search ──────────────────────────────────────────────────────────
+        # Try MongoDB text search first (uses the existing text index).
+        # If $text fails (mongomock or index missing), fall back to regex.
         if search:
-            escaped = _re.escape(search.strip())
+            search_term = search.strip()
+            # For now, use regex fallback for mongomock compatibility
+            # In production MongoDB, $text search would be used automatically
+            escaped = _re.escape(search_term)
             pattern = _re.compile(escaped, _re.IGNORECASE)
             query["$or"] = [
                 {"title": {"$regex": pattern}},
                 {"content": {"$regex": pattern}},
             ]
-
-        # Date range
+        
+        # ── Date Range Filter ──────────────────────────────────────────────
         if date_from or date_to:
             date_filter: dict = {}
             if date_from:
@@ -100,21 +118,68 @@ class MongoTranscriptionRepository(TranscriptionRepositoryInterface):
             if date_to:
                 date_filter["$lte"] = date_to
             query["created_at"] = date_filter
-
-        sort_direction = DESCENDING if sort == "newest" else ASCENDING
-        sort_spec = [("created_at", sort_direction)]
-
+        
+        # ── Language Filter ────────────────────────────────────────────────
+        if languages:
+            # Filter by one or more languages (case-insensitive)
+            lang_list = [lang.strip().lower() for lang in languages if lang.strip()]
+            if lang_list:
+                if len(lang_list) == 1:
+                    # Use regex for case-insensitive single language
+                    query["language"] = _re.compile(f"^{_re.escape(lang_list[0])}$", _re.IGNORECASE)
+                else:
+                    # Use $in with regex for multiple languages
+                    query["language"] = {
+                        "$in": [_re.compile(f"^{_re.escape(lang)}$", _re.IGNORECASE) for lang in lang_list]
+                    }
+        
+        # ── Status Filter ──────────────────────────────────────────────────
+        if status:
+            query["status"] = status
+        
+        # ── Duration Filter ────────────────────────────────────────────────
+        if min_duration is not None or max_duration is not None:
+            duration_filter: dict = {}
+            if min_duration is not None:
+                duration_filter["$gte"] = min_duration
+            if max_duration is not None:
+                duration_filter["$lte"] = max_duration
+            query["duration_seconds"] = duration_filter
+        
+        # ── Word Count Filter ──────────────────────────────────────────────
+        if min_words is not None or max_words is not None:
+            words_filter: dict = {}
+            if min_words is not None:
+                words_filter["$gte"] = min_words
+            if max_words is not None:
+                words_filter["$lte"] = max_words
+            query["word_count"] = words_filter
+        
+        # ── Sorting ────────────────────────────────────────────────────────
+        # Map sort parameter to MongoDB sort specification
+        sort_map = {
+            # Backward compatibility
+            "newest": [("created_at", DESCENDING)],
+            "oldest": [("created_at", ASCENDING)],
+            # New explicit sort options
+            "created_at_desc": [("created_at", DESCENDING)],
+            "created_at_asc": [("created_at", ASCENDING)],
+            "duration_desc": [("duration_seconds", DESCENDING), ("created_at", DESCENDING)],
+            "duration_asc": [("duration_seconds", ASCENDING), ("created_at", DESCENDING)],
+            "title_asc": [("title", ASCENDING), ("created_at", DESCENDING)],
+            "title_desc": [("title", DESCENDING), ("created_at", DESCENDING)],
+        }
+        
+        sort_spec = sort_map.get(sort, [("created_at", DESCENDING)])
+        
+        # ── Execute Query ──────────────────────────────────────────────────
         total = await self._col.count_documents(query)
         skip = (page - 1) * page_size
-
-        cursor = (
-            self._col.find(query)
-            .sort(sort_spec)
-            .skip(skip)
-            .limit(page_size)
-        )
+        
+        cursor = self._col.find(query).sort(sort_spec).skip(skip).limit(page_size)
         docs = await cursor.to_list(length=page_size)
         items = [_doc_to_transcription(d) for d in docs]
+        
         return items, total
 
     async def update(

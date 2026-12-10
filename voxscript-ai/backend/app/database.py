@@ -82,7 +82,7 @@ async def _create_indexes() -> None:
     # ── transcriptions ────────────────────────────────────
     await db.transcriptions.create_indexes(
         [
-            # Fast per-user listing
+            # Fast per-user listing sorted by date (most common query)
             IndexModel(
                 [("user_id", ASCENDING), ("created_at", DESCENDING)],
                 name="transcriptions_user_created",
@@ -92,8 +92,23 @@ async def _create_indexes() -> None:
                 [("title", "text"), ("content", "text")],
                 name="transcriptions_text_search",
             ),
-            # Date-range filtering
+            # Date-range filtering (standalone queries)
             IndexModel([("created_at", DESCENDING)], name="transcriptions_created_at"),
+            # Language filtering with date sort (e.g., "show me all Hindi transcriptions")
+            IndexModel(
+                [("user_id", ASCENDING), ("language", ASCENDING), ("created_at", DESCENDING)],
+                name="transcriptions_user_lang_created",
+            ),
+            # Duration filtering/sorting (e.g., "show me long recordings")
+            IndexModel(
+                [("user_id", ASCENDING), ("duration_seconds", DESCENDING), ("created_at", DESCENDING)],
+                name="transcriptions_user_duration_created",
+            ),
+            # Word count filtering (e.g., "find short transcripts")
+            IndexModel(
+                [("user_id", ASCENDING), ("word_count", DESCENDING)],
+                name="transcriptions_user_wordcount",
+            ),
         ]
     )
 

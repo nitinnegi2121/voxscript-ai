@@ -66,13 +66,30 @@ class TranscriptionRepositoryInterface(ABC):
         page: int,
         page_size: int,
         search: Optional[str],
-        sort: str,                    # "newest" | "oldest"
+        sort: str,
         date_from: Optional[datetime],
         date_to: Optional[datetime],
+        languages: Optional[List[str]],
+        status: Optional[str],
+        min_duration: Optional[float],
+        max_duration: Optional[float],
+        min_words: Optional[int],
+        max_words: Optional[int],
     ) -> Tuple[List, int]:
         """
         Return (items, total_count) for the given filters.
         items is a list of Transcription domain objects.
+        
+        Parameters:
+        - user_id: Filter transcriptions by owner
+        - page, page_size: Pagination
+        - search: Text search on title and content
+        - sort: Sort order (newest, oldest, created_at_desc, created_at_asc, etc.)
+        - date_from, date_to: Filter by created_at date range
+        - languages: Filter by list of language codes (e.g. ["en", "hi"])
+        - status: Filter by status (active, completed, error)
+        - min_duration, max_duration: Filter by duration in seconds
+        - min_words, max_words: Filter by word count
         """
         ...
 
