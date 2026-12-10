@@ -23,6 +23,7 @@ from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.transcriptions import router as transcriptions_router
 from app.core.config import get_settings
+from app.core.middleware import RequestIDMiddleware
 from app.database import close_db, connect_db
 from app.websocket.router import router as ws_router
 
@@ -83,6 +84,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    
+    # ── Request ID Middleware ─────────────────────────────────────────────────
+    app.add_middleware(RequestIDMiddleware)
 
     # ── Routers ───────────────────────────────────────────────────────────────
     app.include_router(health_router)
