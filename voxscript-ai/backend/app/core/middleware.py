@@ -14,6 +14,7 @@ from typing import Callable
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response as StarletteResponse
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +111,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         
         # ── Process request with timing ───────────────────────────────────
         start_time = time.time()
+        response = None
         
         try:
             response = await call_next(request)
@@ -130,24 +132,31 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
                 id_source
             )
             
-            # Add request ID to response headers
-            response.headers[REQUEST_ID_HEADER] = request_id
-            
-            return response
-            
         except Exception as exc:
             duration_ms = (time.time() - start_time) * 1000
             safe_path = _sanitize_path(request.url.path)
             
-            # Log exception with request ID
+            # Log exception with request ID (use exception class name only)
+            # Never log raw exception messages as they may contain sensitive data
+            exception_type = type(exc).__name__
             logger.error(
-                "HTTP %s %s → ERROR | %.2fms | request_id=%s | error=%s",
+                "HTTP %s %s → ERROR | %.2fms | request_id=%s | exception=%s",
                 request.method,
                 safe_path,
                 duration_ms,
                 request_id,
-                str(exc)
+                exception_type
             )
             
-            # Re-raise exception to let FastAPI handle it
-            raise
+            # Create a 500 error response with request ID
+            response = StarletteResponse(
+                content=b'{"detail":"Internal Server Error"}',
+                status_code=500,
+                media_type="application/json"
+            )
+        
+        # Always add request ID to response headers (success or error)
+        if response is not None:
+            response.headers[REQUEST_ID_HEADER] = request_id
+        
+        return response

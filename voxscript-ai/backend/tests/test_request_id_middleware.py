@@ -252,3 +252,120 @@ class TestRequestIDWithErrors:
             client.get("/nonexistent", headers={REQUEST_ID_HEADER: request_id})
             log_messages = [record.message for record in caplog.records]
             assert any(request_id in msg for msg in log_messages)
+
+
+class TestExceptionSecurity:
+    """Test that sensitive information is not exposed in exception logs."""
+    
+    @pytest.fixture
+    def client(self):
+        """Test client without authentication."""
+        with TestClient(app, raise_server_exceptions=False) as tc:
+            yield tc
+    
+    def test_exception_messages_not_logged(self, client, caplog):
+        """Raw exception messages should not appear in logs (security)."""
+        with caplog.at_level(logging.ERROR):
+            # Create a mock endpoint that raises an exception with sensitive data
+            from fastapi import APIRouter
+            from main import app as test_app
+            
+            test_router = APIRouter()
+            
+            @test_router.get("/test-exception")
+            async def trigger_exception():
+                # Simulate an exception with sensitive data in the message
+                raise ValueError("Database password is: secret123password!")
+            
+            # Temporarily add test route
+            test_app.include_router(test_router)
+            
+            try:
+                r = client.get("/test-exception")
+                
+                # Should return 500
+                assert r.status_code == 500
+                
+                # Check logs - sensitive password should NOT appear
+                log_messages = " ".join([
+                    record.message for record in caplog.records
+                    if record.name == "app.core.middleware"
+                ])
+                
+                # Sensitive data should NOT be in logs
+                assert "secret123password" not in log_messages
+                assert "Database password is:" not in log_messages
+                
+                # Only exception type should be logged
+                assert "ValueError" in log_messages
+                
+            finally:
+                # Clean up test route
+                test_app.router.routes = [
+                    r for r in test_app.router.routes 
+                    if not (hasattr(r, 'path') and r.path == '/test-exception')
+                ]
+    
+    def test_request_id_in_500_response(self, client):
+        """Request ID should be present in HTTP 500 error responses."""
+        from fastapi import APIRouter
+        from main import app as test_app
+        
+        test_router = APIRouter()
+        
+        @test_router.get("/test-500-error")
+        async def trigger_500():
+            raise RuntimeError("Unhandled server error")
+        
+        # Temporarily add test route
+        test_app.include_router(test_router)
+        
+        try:
+            request_id = str(uuid.uuid4())
+            r = client.get("/test-500-error", headers={REQUEST_ID_HEADER: request_id})
+            
+            # Should return 500
+            assert r.status_code == 500
+            
+            # Request ID must be in response headers
+            assert REQUEST_ID_HEADER in r.headers
+            assert r.headers[REQUEST_ID_HEADER] == request_id
+            
+        finally:
+            # Clean up test route
+            test_app.router.routes = [
+                r for r in test_app.router.routes 
+                if not (hasattr(r, 'path') and r.path == '/test-500-error')
+            ]
+    
+    def test_generated_request_id_in_500_response(self, client):
+        """Generated request ID should be present in HTTP 500 responses."""
+        from fastapi import APIRouter
+        from main import app as test_app
+        
+        test_router = APIRouter()
+        
+        @test_router.get("/test-500-generated")
+        async def trigger_500_no_id():
+            raise RuntimeError("Server error without incoming request ID")
+        
+        # Temporarily add test route
+        test_app.include_router(test_router)
+        
+        try:
+            # Don't provide a request ID
+            r = client.get("/test-500-generated")
+            
+            # Should return 500
+            assert r.status_code == 500
+            
+            # A request ID should still be generated and present
+            assert REQUEST_ID_HEADER in r.headers
+            assert _is_valid_request_id(r.headers[REQUEST_ID_HEADER])
+            
+        finally:
+            # Clean up test route
+            test_app.router.routes = [
+                r for r in test_app.router.routes 
+                if not (hasattr(r, 'path') and r.path == '/test-500-generated')
+            ]
